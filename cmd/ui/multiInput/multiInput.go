@@ -7,18 +7,15 @@ import (
 
 	"github.com/melkeydev/go-blueprint/cmd/program"
 	"github.com/melkeydev/go-blueprint/cmd/steps"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	opentui "github.com/melkeydev/go-blueprint/cmd/ui"
 )
 
-// Change this
 var (
-	focusedStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("#01FAC6")).Bold(true)
-	titleStyle            = lipgloss.NewStyle().Background(lipgloss.Color("#01FAC6")).Foreground(lipgloss.Color("#030303")).Bold(true).Padding(0, 1, 0)
-	selectedItemStyle     = lipgloss.NewStyle().PaddingLeft(1).Foreground(lipgloss.Color("170")).Bold(true)
-	selectedItemDescStyle = lipgloss.NewStyle().PaddingLeft(1).Foreground(lipgloss.Color("170"))
-	descriptionStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#40BDA3"))
+	focusedColor = opentui.NewRGB(0.004, 0.988, 0.773) // #01FAC6
+	titleBgColor = opentui.NewRGB(0.004, 0.988, 0.773) // #01FAC6
+	titleFgColor = opentui.NewRGB(0.012, 0.012, 0.012) // #030303
+	descColor    = opentui.NewRGB(0.251, 0.741, 0.639) // #40BDA3
+	textColor    = opentui.White
 )
 
 // A Selection represents a choice made in a multiInput step
@@ -32,8 +29,6 @@ func (s *Selection) Update(value string) {
 }
 
 // A multiInput.model contains the data for the multiInput step.
-//
-// It has the required methods that make it a bubbletea.Model
 type model struct {
 	cursor   int
 	choices  []steps.Item
@@ -43,8 +38,8 @@ type model struct {
 	exit     *bool
 }
 
-func (m model) Init() tea.Cmd {
-	return nil
+func (m model) Init() {
+	// Initialize if needed
 }
 
 // InitialModelMulti initializes a multiInput step with
@@ -54,7 +49,7 @@ func InitialModelMulti(choices []steps.Item, selection *Selection, header string
 		choices:  choices,
 		selected: make(map[int]struct{}),
 		choice:   selection,
-		header:   titleStyle.Render(header),
+		header:   header,
 		exit:     &program.Exit,
 	}
 }
@@ -62,22 +57,22 @@ func InitialModelMulti(choices []steps.Item, selection *Selection, header string
 // Update is called when "things happen", it checks for
 // important keystrokes to signal when to quit, change selection,
 // and confirm the selection.
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m model) Update(msg interface{}) (model, bool) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "ctrl+c", "q":
+	case opentui.KeyEvent:
+		switch msg.Key {
+		case 'q', 3: // Ctrl+C
 			*m.exit = true
-			return m, tea.Quit
-		case "up", "k":
+			return m, true // quit
+		case 'k', 65: // Up arrow or 'k'
 			if m.cursor > 0 {
 				m.cursor--
 			}
-		case "down", "j":
+		case 'j', 66: // Down arrow or 'j'
 			if m.cursor < len(m.choices)-1 {
 				m.cursor++
 			}
-		case "enter", " ":
+		case 13, 32: // Enter or Space
 			if len(m.selected) == 1 {
 				m.selected = make(map[int]struct{})
 			}
@@ -87,42 +82,84 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.selected[m.cursor] = struct{}{}
 			}
-		case "y":
+		case 'y':
 			if len(m.selected) == 1 {
 				for selectedKey := range m.selected {
 					m.choice.Update(m.choices[selectedKey].Title)
 					m.cursor = selectedKey
 				}
-				return m, tea.Quit
+				return m, true // quit
 			}
 		}
 	}
-	return m, nil
+	return m, false
 }
 
 // View is called to draw the multiInput step
-func (m model) View() string {
-	s := m.header + "\n\n"
+func (m model) View(renderer *opentui.Renderer) error {
+	buffer, err := renderer.GetNextBuffer()
+	if err != nil {
+		return err
+	}
 
+	// Clear buffer
+	if err := buffer.Clear(opentui.Black); err != nil {
+		return err
+	}
+
+	y := uint32(0)
+
+	// Draw header with background
+	headerWidth := uint32(len(m.header))
+	if err := buffer.FillRect(0, y, headerWidth+2, 1, titleBgColor); err != nil {
+		return err
+	}
+	if err := buffer.DrawText(m.header, 1, y, titleFgColor, nil, 0); err != nil {
+		return err
+	}
+	y += 2
+
+	// Draw choices
 	for i, choice := range m.choices {
 		cursor := " "
 		if m.cursor == i {
-			cursor = focusedStyle.Render(">")
-			choice.Title = selectedItemStyle.Render(choice.Title)
-			choice.Desc = selectedItemDescStyle.Render(choice.Desc)
+			cursor = ">"
 		}
 
 		checked := " "
 		if _, ok := m.selected[i]; ok {
-			checked = focusedStyle.Render("x")
+			checked = "x"
 		}
 
-		title := focusedStyle.Render(choice.Title)
-		description := descriptionStyle.Render(choice.Desc)
+		// Draw cursor and checkbox
+		line := fmt.Sprintf("%s [%s] %s", cursor, checked, choice.Title)
+		if m.cursor == i {
+			if err := buffer.DrawText(line, 0, y, focusedColor, nil, opentui.AttrBold); err != nil {
+				return err
+			}
+		} else {
+			if err := buffer.DrawText(line, 0, y, textColor, nil, 0); err != nil {
+				return err
+			}
+		}
+		y++
 
-		s += fmt.Sprintf("%s [%s] %s\n%s\n\n", cursor, checked, title, description)
+		// Draw description
+		if choice.Desc != "" {
+			desc := "    " + choice.Desc
+			if err := buffer.DrawText(desc, 0, y, descColor, nil, 0); err != nil {
+				return err
+			}
+			y++
+		}
+		y++ // Extra space between items
 	}
 
-	s += fmt.Sprintf("Press %s to confirm choice.\n\n", focusedStyle.Render("y"))
-	return s
+	// Draw confirmation message
+	confirmMsg := "Press y to confirm choice."
+	if err := buffer.DrawText(confirmMsg, 0, y, focusedColor, nil, opentui.AttrBold); err != nil {
+		return err
+	}
+
+	return renderer.Render(false)
 }
